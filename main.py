@@ -6,6 +6,7 @@ import traceback
 import threading
 import json
 import platform
+import time
 
 # from utils.proxy_protocols import parse_vless_protocol
 from utils.network_tools import get_default_interface_ipv4
@@ -32,7 +33,6 @@ try:
         config = json.load(f)
 except FileNotFoundError:
     print(f"Error: {config_path} not found. Using default values or exiting.")
-    # You might want to provide defaults or exit
     sys.exit(1)
 
 LISTEN_HOST = config["LISTEN_HOST"]
@@ -89,14 +89,10 @@ async def handle(incoming_sock: socket.socket, incoming_remote_addr):
         outgoing_sock.bind((INTERFACE_IPV4, 0))
         outgoing_sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
         if platform.system() == "Linux":
-            # Linux specific socket options
             outgoing_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 11)
             outgoing_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 2)
             outgoing_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 3)
         elif platform.system() == "Windows":
-            # Windows might need different constants or values
-            # socket.TCP_KEEPIDLE is often socket.SIO_KEEPALIVE_VALS in Windows
-            # but for now let's keep it simple as it was
             if hasattr(socket, 'TCP_KEEPIDLE'):
                 outgoing_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 11)
             if hasattr(socket, 'TCP_KEEPINTVL'):
@@ -143,7 +139,7 @@ async def handle(incoming_sock: socket.socket, incoming_remote_addr):
             del fake_injective_connections[fake_injective_conn.id]
 
         oti_task = asyncio.create_task(
-            relay_main_loop(outgoing_sock, incoming_sock, asyncio.current_task(), b""))  # bytes([version, 0])
+            relay_main_loop(outgoing_sock, incoming_sock, asyncio.current_task(), b""))
         await relay_main_loop(incoming_sock, outgoing_sock, oti_task, b"")
 
     except Exception:
@@ -192,7 +188,24 @@ async def main():
         asyncio.create_task(handle(incoming_sock, addr))
 
 
+def check_privileges():
+    if platform.system() == "Linux":
+        if os.getuid() != 0:
+            print("Error: This script must be run as root (use sudo) on Linux for packet injection.")
+            sys.exit(1)
+
+
+def injector_thread_wrapper(injector):
+    try:
+        injector.run()
+    except Exception as e:
+        print(f"FATAL: Injector thread failed: {e}")
+        os._exit(1) # Force exit if the critical injector thread dies
+
+
 if __name__ == "__main__":
+    check_privileges()
+
     if platform.system() == "Windows":
         w_filter = "tcp and " + "(" + "(ip.SrcAddr == " + INTERFACE_IPV4 + " and ip.DstAddr == " + CONNECT_IP + ")" + " or " + "(ip.SrcAddr == " + CONNECT_IP + " and ip.DstAddr == " + INTERFACE_IPV4 + ")" + ")"
     else:
@@ -200,7 +213,7 @@ if __name__ == "__main__":
         w_filter = f"tcp and ((src host {INTERFACE_IPV4} and dst host {CONNECT_IP}) or (src host {CONNECT_IP} and dst host {INTERFACE_IPV4}))"
 
     fake_tcp_injector = FakeTcpInjector(w_filter, fake_injective_connections)
-    threading.Thread(target=fake_tcp_injector.run, args=(), daemon=True).start()
+    threading.Thread(target=injector_thread_wrapper, args=(fake_tcp_injector,), daemon=True).start()
 
     print("هشن شومافر تیامح دینکیم هدافتسا دازآ تنرتنیا هب یسرتسد یارب همانرب نیا زا رگا")
     print(
@@ -212,4 +225,4 @@ if __name__ == "__main__":
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
-        print("Stopping...")
+        print("\nStopping...")

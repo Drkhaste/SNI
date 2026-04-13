@@ -5,10 +5,7 @@ from abc import ABC, abstractmethod
 if platform.system() == "Windows":
     from pydivert import WinDivert, Packet
 else:
-    from scapy.all import sniff, send, IP, TCP, conf
-    # Scapy doesn't have a direct 'Packet' class like pydivert that handles everything
-    # We'll use scapy's native packets and wrap them if necessary,
-    # but for now let's just ensure the base class is flexible.
+    # We delay scapy imports to avoid errors if scapy is not installed on Windows
     Packet = object
 
 class TcpInjector(ABC):
@@ -31,19 +28,20 @@ class TcpInjector(ABC):
                     self.inject(packet)
         else:
             # Linux implementation using Scapy sniff
-            # Note: Scapy sniff doesn't 'intercept' (block) packets by default.
-            # To truly intercept on Linux, one would use NetfilterQueue.
-            # For this SNI spoofing method, often sniffing is enough if we just want to react.
-            # However, pydivert's filter is BPF-like. Scapy uses BPF too.
+            from scapy.all import sniff
 
-            # Convert WinDivert filter to BPF if possible, or just pass it through
-            # if it's already BPF-compatible. WinDivert filters are NOT BPF.
-            # Example: "tcp and ((ip.SrcAddr == ...))" -> "tcp and ((src host ...))"
-            bpf_filter = self.w_filter.replace("ip.SrcAddr == ", "src host ").replace("ip.DstAddr == ", "dst host ")
-            bpf_filter = bpf_filter.replace("(", "").replace(")", "") # Simple cleanup for now
+            # Use the filter directly as passed from main.py for Linux
+            bpf_filter = self.w_filter
 
             print(f"Starting Scapy sniff with filter: {bpf_filter}")
-            sniff(filter=bpf_filter, prn=self.inject, store=0)
+            try:
+                sniff(filter=bpf_filter, prn=self.inject, store=0)
+            except PermissionError:
+                print("Error: Permission denied while starting Scapy sniffer. Are you running as root?")
+                sys.exit(1)
+            except Exception as e:
+                print(f"Error starting Scapy sniffer: {e}")
+                sys.exit(1)
 
     def send(self, packet, is_new_packet=False):
         if platform.system() == "Windows":

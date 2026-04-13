@@ -1,37 +1,52 @@
 import sys
+import platform
 from abc import ABC, abstractmethod
 
-from pydivert import WinDivert, Packet
-
-
-# from pydivert.consts import *
-
+if platform.system() == "Windows":
+    from pydivert import WinDivert, Packet
+else:
+    # We delay scapy imports to avoid errors if scapy is not installed on Windows
+    Packet = object
 
 class TcpInjector(ABC):
     def __init__(self, w_filter: str):
-        # self.interface_ipv4 = interface_ipv4
-        # self.interface_ipv6 = interface_ipv6
-        # ip_filter = ip4_filter = ip6_filter = ""
-        # if self.interface_ipv4:
-        #     ip4_filter = "(ip.SrcAddr == " + self.interface_ipv4 + " or ip.DstAddr == " + self.interface_ipv4 + ")"
-        #     ip_filter = ip4_filter
-        # if self.interface_ipv6:
-        #     ip6_filter = "(ipv6.SrcAddr == " + self.interface_ipv6 + " or ipv6.DstAddr == " + self.interface_ipv6 + ")"
-        #     ip_filter = ip6_filter
-        # if self.interface_ipv4 and self.interface_ipv6:
-        #     ip_filter = "(" + ip4_filter + " or " + ip6_filter + ")"
-        #
-        # self.filter = "tcp"
-        # if ip_filter:
-        #     self.filter += " and " + ip_filter
-        self.w: WinDivert = WinDivert(w_filter)
+        self.w_filter = w_filter
+        self.w = None
+        if platform.system() == "Windows":
+            from pydivert import WinDivert
+            self.w = WinDivert(w_filter)
 
     @abstractmethod
-    def inject(self, packet: Packet):
+    def inject(self, packet):
         sys.exit("Not implemented")
 
     def run(self):
-        with self.w:
-            while True:
-                packet = self.w.recv(65575)
-                self.inject(packet)
+        if platform.system() == "Windows":
+            with self.w:
+                while True:
+                    packet = self.w.recv(65575)
+                    self.inject(packet)
+        else:
+            # Linux implementation using Scapy sniff
+            from scapy.all import sniff
+
+            # Use the filter directly as passed from main.py for Linux
+            bpf_filter = self.w_filter
+
+            print(f"Starting Scapy sniff with filter: {bpf_filter}")
+            try:
+                sniff(filter=bpf_filter, prn=self.inject, store=0)
+            except PermissionError:
+                print("Error: Permission denied while starting Scapy sniffer. Are you running as root?")
+                sys.exit(1)
+            except Exception as e:
+                print(f"Error starting Scapy sniffer: {e}")
+                sys.exit(1)
+
+    def send(self, packet, is_new_packet=False):
+        if platform.system() == "Windows":
+            self.w.send(packet, is_new_packet)
+        else:
+            # For Linux/Scapy
+            from scapy.all import send
+            send(packet, verbose=False)

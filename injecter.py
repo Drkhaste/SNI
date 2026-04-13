@@ -1,37 +1,54 @@
 import sys
+import platform
 from abc import ABC, abstractmethod
 
-from pydivert import WinDivert, Packet
-
-
-# from pydivert.consts import *
-
+if platform.system() == "Windows":
+    from pydivert import WinDivert, Packet
+else:
+    from scapy.all import sniff, send, IP, TCP, conf
+    # Scapy doesn't have a direct 'Packet' class like pydivert that handles everything
+    # We'll use scapy's native packets and wrap them if necessary,
+    # but for now let's just ensure the base class is flexible.
+    Packet = object
 
 class TcpInjector(ABC):
     def __init__(self, w_filter: str):
-        # self.interface_ipv4 = interface_ipv4
-        # self.interface_ipv6 = interface_ipv6
-        # ip_filter = ip4_filter = ip6_filter = ""
-        # if self.interface_ipv4:
-        #     ip4_filter = "(ip.SrcAddr == " + self.interface_ipv4 + " or ip.DstAddr == " + self.interface_ipv4 + ")"
-        #     ip_filter = ip4_filter
-        # if self.interface_ipv6:
-        #     ip6_filter = "(ipv6.SrcAddr == " + self.interface_ipv6 + " or ipv6.DstAddr == " + self.interface_ipv6 + ")"
-        #     ip_filter = ip6_filter
-        # if self.interface_ipv4 and self.interface_ipv6:
-        #     ip_filter = "(" + ip4_filter + " or " + ip6_filter + ")"
-        #
-        # self.filter = "tcp"
-        # if ip_filter:
-        #     self.filter += " and " + ip_filter
-        self.w: WinDivert = WinDivert(w_filter)
+        self.w_filter = w_filter
+        self.w = None
+        if platform.system() == "Windows":
+            from pydivert import WinDivert
+            self.w = WinDivert(w_filter)
 
     @abstractmethod
-    def inject(self, packet: Packet):
+    def inject(self, packet):
         sys.exit("Not implemented")
 
     def run(self):
-        with self.w:
-            while True:
-                packet = self.w.recv(65575)
-                self.inject(packet)
+        if platform.system() == "Windows":
+            with self.w:
+                while True:
+                    packet = self.w.recv(65575)
+                    self.inject(packet)
+        else:
+            # Linux implementation using Scapy sniff
+            # Note: Scapy sniff doesn't 'intercept' (block) packets by default.
+            # To truly intercept on Linux, one would use NetfilterQueue.
+            # For this SNI spoofing method, often sniffing is enough if we just want to react.
+            # However, pydivert's filter is BPF-like. Scapy uses BPF too.
+
+            # Convert WinDivert filter to BPF if possible, or just pass it through
+            # if it's already BPF-compatible. WinDivert filters are NOT BPF.
+            # Example: "tcp and ((ip.SrcAddr == ...))" -> "tcp and ((src host ...))"
+            bpf_filter = self.w_filter.replace("ip.SrcAddr == ", "src host ").replace("ip.DstAddr == ", "dst host ")
+            bpf_filter = bpf_filter.replace("(", "").replace(")", "") # Simple cleanup for now
+
+            print(f"Starting Scapy sniff with filter: {bpf_filter}")
+            sniff(filter=bpf_filter, prn=self.inject, store=0)
+
+    def send(self, packet, is_new_packet=False):
+        if platform.system() == "Windows":
+            self.w.send(packet, is_new_packet)
+        else:
+            # For Linux/Scapy
+            from scapy.all import send
+            send(packet, verbose=False)
